@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+3dfetch - a fastfetch-style system info tool with real spinning 3D distro logos.
+
+The logos are traced from the official artwork (simple-icons / font-logos
+outlines), extruded into solid 3D slabs with bevelled edges, then spun,
+z-buffered and lit (diffuse + specular), like the classic spinning donut.
+
+Usage:
+  3dfetch                 auto-detect distro, spin forever (Ctrl+C to quit)
+  3dfetch --ascii         classic donut-style ASCII characters (HD pixels by default)
+  3dfetch --once          print one still frame and exit (good for .bashrc)
+  3dfetch --logo arch     force a logo        3dfetch --list   list logos
+  3dfetch --demo          cycle through every logo
+  3dfetch --speed 1.5     spin faster         3dfetch --size 26  bigger logo
+  3dfetch --no-color      plain ASCII
+"""
+import argparse, base64, glob, math, os, platform, re, shutil, socket, subprocess, sys, time, getpass, zlib
+
+VERSION = "3.0"
+GRID = 96
+
+# ============================================================================
+#  Logos
+# ============================================================================
+
+#  key: (pretty name, colours, aliases, embossed colour indexes)
+LOGOS = {
+    "debian":      ("Debian", ["#D70A53"], (), ()),
+    "ubuntu":      ("Ubuntu", ["#E95420"], ("xubuntu", "lubuntu", "ubuntumate", "ubuntubudgie", "ubuntustudio", "ubuntukylin"), ()),
+    "kubuntu":     ("Kubuntu", ["#2E9AE6"], (), ()),
+    "arch":        ("Arch Linux", ["#1793D1"], ("archlinux", "archarm", "archlinuxarm"), ()),
+    "fedora":      ("Fedora", ["#51A2DA", "#FFFFFF"], (), (2,)),
+    "linuxmint":   ("Linux Mint", ["#86BE43"], ("mint",), ()),
+    "manjaro":     ("Manjaro", ["#35BF5C"], ("manjaroarm",), ()),
+    "opensuse":    ("openSUSE", ["#73BA25", "#FFFFFF"], ("opensusetumbleweed", "opensuseleap", "suse", "sles", "opensusemicroos"), (2,)),
+    "gentoo":      ("Gentoo", ["#B4ADE3", "#6C5FB5"], (), ()),
+    "slackware":   ("Slackware", ["#6A7FD0"], (), ()),
+    "centos":      ("CentOS", ["#EFA724", "#9CCD2A", "#C24DAA", "#6A69E0"], ("centosstream",), ()),
+    "rhel":        ("Red Hat Enterprise Linux", ["#EE0000"], ("redhat", "redhatenterpriselinux"), ()),
+    "rocky":       ("Rocky Linux", ["#10B981"], ("rockylinux",), ()),
+    "almalinux":   ("AlmaLinux", ["#FF4649", "#FFC700", "#86DA2F", "#24C2FF", "#3A8BFF"], ("alma",), ()),
+    "kali":        ("Kali Linux", ["#3B8BFF"], ("kalilinux",), ()),
+    "pop":         ("Pop!_OS", ["#48B9C7", "#FFFFFF"], ("popos",), (2,)),
+    "elementary":  ("elementary OS", ["#64BAFF"], ("elementaryos",), ()),
+    "void":        ("Void Linux", ["#3FA36B"], ("voidlinux",), ()),
+    "nixos":       ("NixOS", ["#7EBAE4", "#5277C3"], ("nix",), ()),
+    "alpine":      ("Alpine Linux", ["#2D8BC0"], ("alpinelinux",), ()),
+    "endeavouros": ("EndeavourOS", ["#9B5CE0", "#FF6B6B", "#7F7FFF"], ("endeavour",), ()),
+    "zorin":       ("Zorin OS", ["#15A6F0"], ("zorinos",), ()),
+    "mx":          ("MX Linux", ["#6E6E6E", "#FFFFFF"], ("mxlinux",), (2,)),
+    "garuda":      ("Garuda Linux", ["#C68BFF", "#8C9CFF", "#38C5E8"], ("garudalinux",), ()),
+    "solus":       ("Solus", ["#5294E2", "#FFFFFF"], (), (2,)),
+    "deepin":      ("Deepin", ["#2CA7F8"], (), ()),
+    "artix":       ("Artix Linux", ["#10A0CC"], ("artixlinux",), ()),
+    "raspbian":    ("Raspberry Pi OS", ["#E0245E", "#6CC04A"], ("raspberrypi", "raspberrypios", "rpi"), ()),
+    "bedrock":     ("Bedrock Linux", ["#BDBDBD"], ("bedrocklinux",), ()),
+    "puppy":       ("Puppy Linux", ["#707070", "#F2F2F2"], ("puppylinux", "fossapup", "bookwormpup"), (2,)),
+    "linux":       ("Linux (Tux)", ["#5C5C5C", "#F0F0F0", "#F5C211"], ("tux", "generic"), (2, 3)),
+}
+
+# 96x96 colour-index grids traced from the real logos (zlib + base64)
+LOGO_DATA = {
+    "ubuntu": "eNrtmsEOwjAMQ+v//2lOCMHaJI1tNsR6RMtLh9rGdTbGvw88hxJ2pJMZMAXhcyjgLwwgSLCGAHyCgAHQCUICzUdIAMgESTzJB5rTryWAlw8vvxDL8CthBL8U0+fXItr84vNdfvXpJr/+rBkv4Xc2yX4VJHYJgY/rFwT8uHRmUUzhH/na6BSh91/DMEJybf0DEpFnEqQw4+GQwfMVrpLBc5JIBq9eQCKD13yFDA4SCGTwmXxaBic7wMsHKYNvvi/Bzf8Cf5zGH5fllw44dwEw85UVWIwfuYCQKywhfaGwdKJXONUdAWrA/yK/5C0Yp6+s7dsvRk1fnoC8vceX0wmCM0nz6ylpb+QHjcgGrHqCfXOmaAoynQHSH8u8e9KAy8xv1v4UettNf53yh9Xmv5RfEFym5ouK724e5esbru6ajD96fE3rVHTrMTY3s80su1X5msvxkS29Vdma+5GBrMV3tfKFPg654ngA6VkMew==",
+    "arch": "eNrt2cEOgyAQRVHu//90F22NTW1FeBclkT3nBV3AzJRyr9jC9pH5qX1wA4b4yPy0PrgBw3xkXveRed1nOp+xPjKv+8i87iPzus/s/kQHUAOejua/IStgkRx/Zbm+E/CpyX7+D4AbIPvgBsg+qAFcw0fmdR+Z131kXveRed1H5nWf3HPK8nOPub39hh8sOCo2n+GTLObaA7iE3xxQu+8Un2ChdYpPrtJlszSwfKra69DxfSrmD13+K6Hl1sr0hOj2/yckfJru9N5/1eAffknkNuSaVJ3nTfYus/d1un990I8PCCIF7W9D6FdIo7NNKd5v3HwPa3PQ/MDg2zfmQerQflHFeWu51/56AER7CiU=",
+    "linuxmint": "eNrtmjuSxCAMBaX7X3qSDXYo9FdXTQCZMbSMLYx4QiRX9CiyWNQoJHvHhiYKS+9b0EJh6XUL2igjfK9Nkj5u6PVabHzpsd6+8UYrXXoOke614dAEPtd1a8KHLaY/LAQfEHZ/6M69lfWIwduY/QUVeXwLdNYOjF0NnHWTwVz4SvDVMel4sXfp0yL+4Rsa+qL9xpxP9HfHW7buzuLzK8HJUWt/8EJA5AwA5jvzoRLPmQYS/HJ8eOFLhn9ZCN0BGI8vrgPH7vG/ss/3JmOLn7u882WXL+c8h/j6+I//+I//+L/Jp9eX1PqYCsgH6y/F1+Z+5auS5AfxYUm/qsSfUue3AuiCvleK/5NaUG1/oVv6sLFb14FELInd+sBA4FGa+gVmpW17/940EE+IUBUqCPO1+VpW/bPfZFcgo/UxWt/D9UlcX6X1YVzfxvV5PL+A50fw/A6en8Lza3h+EM9v4vlZPr+M58f5/D5/PoE/X8GfD+HPt0zP53wAWKYNjw==",
+    "manjaro": "eNrt2jEOwDAIA0D4/6erqsqaRknd6bwCt7G56k7vpUamw139xR/j7pT/LIT9Tvod9zvrN5/P5/P5/K3jhfD5/M+fk8/n8/l8Pp/P5/P5fD6fz+fzT1ayfsX9Svr1gz9vp5z4tdav6ZN+zgVhDx0B",
+    "slackware": "eNrt2dEOgzAIhWF4/5desl05a0vh/Mvc4Fb8iEQrVbOOjmf4MU7HdPR7kVFFhf5SLy5Jo096JtcTvrO+s76z/vXphB+5uDwfa1/aD3ZQzC97GPRLXVyfqLjOvG+0b7RvxdsznIv5VlsdYtmFxRMfF/h5BJ935EWYgSHxesQLpEuws9XfFcAr4DcS/jDQzzW+SN1vnU2/KcLZOX8jP+P7Z3ynGrQ9/nyr72z/dwbcpO+0T2xh4svKapdc3Hu6xo/lVfxR5iphzz8g4fqijzND6Eb+pUJ+G5P5hvrThy/0AkvOVLPjg5O3xylqc9t+++2333777Qt/AXZIwzp+Oh65gglw",
+    "rhel": "eNrtmVEOgzAMQ+v7X3raJg1ta8EJthRE/O0+S4WmCYzRarValxBecuGwSUffaPiWkP+kYSIdfiU3P58AWm5+KgHwBgDeBHgDUI6PSnzAG3BxPm7Jhxl/G37ZAIrs4f+YxPx/k5I/NckClh4Nf8ej4O96LHwo25Rjj56P/GEmC0G6XCT5gWad291kyXvbmFWpqvrxMEvChXs+wWaK7Z45UGTIS2iRzeypYGge4sEnXOjzc0PgrUvO/OzJyfYd/NHMtTXiTw3rNYr+CcSxS2ccuk/cg5wPFg1zgKQtp5+Wmz/cfHmCcDiSXePqgUDPVyU4ZlS+4rr5ZyOso7x9mK/0tTUcUfOXgKHfi4X0D7xWq1VHDw0bD50=",
+    "rocky": "eNrtmkkOwyAQwPD/P91zKwVmc5NKnWuCnVLBDMtaseAj1mBwESZ7xkEgXHrdQCJcet5AIWR8XEA5ZHxIAKoAVAGoAlAFoApAFYAqAFUArkDmgyoAVyDzwRXIfHAFMh9cgcwHV/Dj/BYgIOh9n8k///yJavDwjjs86/zY9FXmB6f39cz09/Xqw66e9OpPr1716ltfPeirH331pq8+9dWzvvofmZDv3B3xd3feBEvZAMvmr0vOSdDbgtw/CvO3jL0g8m8fP/H6cWcHONp7XfzulVAFeR5D9eEWbFPlh5vUBIkGk+cT6RlkAJ8vLMZ6M9ehpUl2BJ8RFFPTao6XoeK0kVhXa77qJos+nkDKbFYdx4zWLWpOGU07zZPxd51F/vF/fPGY/DF494j/ifcT/PsV/v0Q/35L937OC9vSFdo=",
+    "elementary": "eNq1mkESwzAIA9H/P91Dp9NOY4MkwMcEFkIc7IAjuIG/EYMDl7HJnrEBYgzR6VsG3RTg6H2pRG9U9KGzIa3Lixp32STavIGLZDntSQMk/SBEGUg0v5d9A7SeZ0BRusdxBG8YuOIF+URBxYsGrm8xDD73vrj0yT2Ag+dRHv4tY4YCPj/OMCNdse/Si04+GQfcTwOEKl7salFexw4fffcjzTZ994PJZk08KsvL/OPHIOxlKtMN9zN+DPBB8EEkI8f9D2YrPAP8Mjx3/pD76ISfcP+0keznhhqPZfcxgY9WeGp8i49dPoNv8Kkvy+eDcr/Jr2+685OLjs1n8ZGUdibwHl/4ZXL4yl09AQFMzn8kIZYh4eOyfgWUX8zktsiHiP/hgwBZeAT7AGCmLaj928FVznlc94e5Abh43Fa6OouUrybZ//9qgHUe6f8F7HZCVoxLtgIkPi1X1nUxlx6nTKGW9zOJZ6ZAUkyVq//nVJH1Q7THO/8yPpgHI9TEKjwC6ucpVyFyvjudI20+yn0pffmQml7ZlCr1GnvToZaiVoAexI8Y6GzO2nip9uBp9xuiE0IdTbPj2m7gzSkt9zdjuz+7319e74/v9/f3zyfE+vmKWD8fsn++pXs+5wWW8Qj0",
+    "void": "eNrtmsESxCAIQ+X/f3qvOzu2kpBYtwPXpjztVEFwjJzFjw2hxYVZnUsYkTCvd54QgHm944QgzOweAARrDWjADUC85d2/IwTAnxACOCPPWpkGhDRKzFROQC3SrQEhB0B/YhUQBsD8oQUQFsDFE/0EwgRYTkwD2O1fl7Biw0cUX8Kke0IE+E+GkImIdJ8GZF7LB0HKPxBll/6hTGstrgwfFBOJVPyBf6kcHlDrW/8mvXt9vW//Ke7P7viyOz4+Ed9L+Yk7v9qeH6rzW2N+Diboh55fbADw54MBiaNxBQCvHhAwvACkfsMAhhdAbpBsWVPaekonFjSgUChFK7CVWq+m4s/Wv0sld0PPor7au63TgMcaqOf0l+39cX9/338/wX+/gjxvnnW/pXg/5wOqCRAz",
+    "alpine": "eNrtmcESBBEMRNP//9N7XoukmVezquSYot/EEETEtWvPm0yD5V0ArC+xAFhfQgESC4D1JRYA60ssANaXUIDEAmB9iQXA+hIKkFgArC+xAFhfYgHzHtv6WYdNQN58D1Bo3Hgt/VLbxusAai0bb12/2LD1lgHmdyx/V+0/uYGb89geWW8dhju0bp5yAaWJuQBw5DcA1WU1Cif5xPqq/QaoBrCTQnfEwts3Rj1tgCe/EoEl7wMild+KoOP8STY7EcSse/RnmAH4dXZSZR7hfDZkXbUMmC2gmOWPGmC0qzbdCptTstyHrsm8HuW+wrmmCamUe/Nk8rRBZ3Pz/PPUHQCWx/UDlsf1A5Z/9/74Vxfgt+oDp9dP8PrS8fW34+ufeH34+Pr58e8Xx78f4e9rx78/Hv/+i7+PX7tWsg/oHBRI",
+    "zorin": "eNrtmVEKhDAMRDv3v7SyLKJ2IZbkuS3M/Jq8YBpjSVqzrHppUDB+NADMl9AAEhsA5ktsAJgvsQFgvoQG0Mx8wfjhPmdZlmW9e2ETiu+fV9NvFqWp6Y0A+sWOoJ8saxPf2zL0wxqiHw4U/etSfaw3L5D+cSTpuyuTeIkrmqEXyPb06HSyqQmKK5v48OPIHWv4aSeLJupMyZKM+mq24IPfQhm+EfTfP+DCXhDdKUoHfvV9LLjQvTtOtCzLsv4+X9XMA+gJ5vPL7y+W3x8tv7/D95vL73/x/bhlPdIGf10MoQ==",
+    "deepin": "eNrNmsmOAzEIRIv//+k5RJr0wlIFWIpPUUIe2G0whga4YY+BxWHBOApf0WHEOEvvqzBlHKDfZdZtfwkuG/8WXje+p6HxNBUFvc1CK/gXVPcip+ArJW91RsFFRvekWsFVouGplcQOPpSJHFNanVjq/lvr2RI7GA0+Jfj4nsdzks+vWTy5D+KoSEyaDoHimvJB6v0VOWNSQaSxMEg7gnKAfvZn5oM6EXNvz/DQZuv/qcW/hUAqDJnCv58PhUPH5oPCf845KhQXa/ma6uVDPIkEDwJf8q3Df32CpRPg+b75ljyCZB+8+R7+w7ZkgTS+k8UEfBR8eMvjpRnpHhX4j1gDjm8838lkv8+QmD/Fd5esxYezPs6GDfmQ+a6/9fkI+Q88Kg8V+W60mPDNTY/5CANhAp0IXN/G0nx1zs/z1T4fxY13zEd6Y8/zFe3aE+tkkmvmXhVpNOGEVQoG1a2UvRoakV1GO4x7CgSe4QsKCA90+KwGysNdPuELbE0gLMS0CnVF/tbTYIT5YqWBDgCDQhLj/nUphiz2TPhsxaTYas1qKmm+WClfK/ZMavNEsWfR/JmC2vwRX4xTZ/BYxHP1hmV8T4GAxw4ddQviEH6locbeJ5rtul4mtdghGbUahQaMHeiO1AoAdG5SnXJ+G9/oV/YbkDgir/1j2gBeEuxczmYtfiUJOvt+wq++XzEMGL/xfsvw/Zw/qDgPnA==",
+    "artix": "eNrVmksWAiEMwMj9L+3e50B/UWE9TbQPSmFmrb8acDUfXIHMB1cg88EVyHxwBTIfXIHMB1cg88EVyHxwBTIfXIHMB1cg88EVXM4HVyDzwRXIfHAFMh9cwa/5eoYumEL+Gtsa7DK3bhEsm+/v9IOtylPYlOA5boS/jRwQHGK7/HN0TxBIQIcfmyN1QXQZFfmJUlMSZKpxgZ/cEtOC9Kae4xMYnZs5YqN6dUl4vMWN85uFzTGAaqA0bD7I+Kjib/Fqem6ePN9dWlvhBH3D7+bllLFm1pnj74Ob+Gqz2JiNkYfG6KG/2KGfu+H4Ms33kakikO4iUxUm30MO0T80X/nqmOq9aqU3yjd2vLkT85Hv9Hxzh+XDj5y6a3kSWNelnRNmSFE8/uVe1JvvQ48dy8C3Hub3GGu9APWWC5w=",
+    "kubuntu": "eNrtWtsWwyAII///03tup5IAWXfOxmMrSa2CXIzgBDeJQcFGnNgzHCDEi15ngCBedJ0BBTHD8wRb/RmGg94EATr4qP2cGCOAiC86vvSrVs95Aoj456fCtl+PiZAIIOLvdWWjXQ0TTzdl1709IrZpY9cx+PeXEj434+urJj62I5ZKTfx8Uzec1mUAt+SS09qrqiahGT1tFDWnRTh8kgAmAsb40CcoLB3xkQd85bw9erLM+Gph1dmTyfhIJtCFfye4vFHWRcbHCP5xAgPwdvz9aTXyeySLRyXHUN2JnMNo2AX8ziYeETP8H/+38OcJpMCkTyHriRyVz7IRHDK9+fMFePh8dJ/v3fhkOgDa4z8bHxbj2zyAHo3Pe/nFfSCBH8P5kTu/s+en7vzaXh+IXC3QqG9EOutO0XdNgMHyz2IFMIufJcXd+l6SVMpV93Z9VcYnNztnJ+XyeVCGWC7/B2XBjUasXF+jCM7/YdBUiLC20f6qHceCLcLVwKMKAI0G5Ic6qI82gL+pP+7v7/vvJ/jvV/jvh/jvt4TuhC/yAvSBFgw=",
+    "debian": "eNrtmVGOAyEMQ+37X3qlSl2puwIcm1DNaPhteA4EQjIF9EESXYPvgZcIe+Cfo5e+SYHzEe4VtdGMNxVYGr30sgDZKrCeHyloc20BeaInUPHL4Nd8KguEE2rmxn7u9abq0obzrFq613FoZOM1gU9+kA5HFgFe3KHgvShlk+A5guB++JiuLCTM+IdxgJf4aRSnfCp87UWDyf/z+z/TxQZp+FlBrZ3OKV86oTZevAEOX7kWCt/enJyPDfyo95puce5+xh9D8/3hjfk7zk+Jj14+vskvH39Wbmg9+3APH2M+RbzLF/NjEBzNfazV5+vRag9RfVCc+OvLvFtYvEoapTRy/eevguu9kB9WnyHS5IdpVZsVF8PupNzmFxqgYqdcK/7drwh933HpCdQbwNQmax/9JlNfcyoA9P6JwGvy0YxvD8C5COOiEcBdFoAnAs8ZegTwpOr75mqcEjhwjK4b5nNxPqBwQqKi8QPbRgc7",
+    "kali": "eNrtmEsOwyAMRO37X7qLSl2kNB5/xpTIs4mUkDcBGxMQGY1GozvpQmx+pZPaaulMw5g1hJ6fXuxA/GkyKSom2883WEk+9nrcwHwpOUBu9qU9J53A7/PCF8BISt0P+OWeOyZWLL+euxzsPMnMO6B1YmIjLeOVA2oVLk2xb4ANsBFcUSADMAF+MGwDX3qF8k4SeDD3UrV2HZ0j+crhp4NQVAMS/MByIN61MMtHDOrnV+Uf9bEG2magQt+Jd2z1e84SSt34G33+WcL+04rzjhH45xT8ySEPM+BVKOkx4NXY90XIHRByB6h8oa3Tnw4cyhfqX1gD//gOPCEAw9/IH41Go716AYaNBaE=",
+    "fedora": "eNrtmsESwiAMBbP8/0d70YsCTUJeaZ3m2Bl3mTpIeNHMV3yVFRaDUrJrHDhKS88bCJSWHjeQKDHeLyBdYrxLAFIBSAUgFYBUAFIBSAUgFYBUAFpB5NPtU35+hj5TpPHtpzyCBfxAUId3CNbwfUEh/kgg5sfx4yc9wcK28vCXdq1DEOV7np7IR8fnD/go+Vyfj5rP9BhjnV9VD//hp4BvprOxSh3mkc4t0yoU87ukViZoWn7z8svwO/gV361gf41XmOFb4O5Wwp+83lvxa34/7Wz+jHE9vmX43JSfej1n8yncXraT3+KZle9y2ubXlODyzREyHAcNoXCgg8qcig7+SkMyyU4q+NPsp3D5thyzkYnGyvAWaxHj4XOkQc9k27E8Lx6dl9/STMvXjhW49Nhi89hFPJXSTr20Q7uNI9NlwfaJeFqg/EeCF/wCPMoiwg==",
+    "pop": "eNrNmsmOBDEIQ3H+/6PnNlIvBINxqTl2q55DVRaWRHCGN4tFQ2JO9o4GCPPS5wpomJfeV8DAzHheAGMz4ykBwCrw+cj5twWBHM4qdPDn0ySBkq4JMHhBgKLPBVj8UIDHz2YRjx85kOK/6fUdyEePFYGCr65jVHxRoOZD4cPBB7etFb8yfHj4SM+UlkCuRxxZJf/qUXri0vz7K6P45yZ6/yZ5wDDhJwIl/+T8M+Wj2IPIOZvHU3c+vSbyeO26SW/zTzIVyyV9iTeZ47HmY4vfj4UXhj/hY2n4iQC8fCE1IASk1KPk5/9P06ligsj8QkDG2/lgXj/gcWCDj5oPLx9wCbj5IPAhOlCGoBofC3xlG+PqPXOB8DrAFqwe478ej1wGM3SA8KdR0UtCNzf/MAleR6DD75U8++8n+gJofF+1ZksPXy0KN+snBn6Y8XZ+8NkLV1IcFodZgXicH5v8sgCt8esCusRnGgAO/M4yMHanBg2kBxpgP9TA+4X+pr0/6+8v2/vj/v6+/36C/36F/36I/36Lej/nD2EwIws=",
+    "opensuse": "eNrVmtmOwyAMRXH+/6NH6kMT0uB6uWfS+LGCcyHC4KVjfDebbCjNFobCJRIWMBRel7CMwfi0ghUMxscFrGwwPiRghgqYkQLWtxC+oxXEA46wHKER8Ae0BQI7VO2gf8T8+X0n8acL3PzXX+avEnTwoguRaP5KgQ7xFDRC4Boi468oGgHnOyj528tmji5s3N4m3sAZPwuI+NtsnoAAvwk3cMTvn0q2gePybT9INH/7P/5o808Hk+O/sLvUEAhcHs8H8cc1331o+v5L8/2MwccFBD4wqXQpdT+nC1GfA+ykcAFJ8lezD3eEOU/0KAssGYV8OBKfdPiOgh/CJMKdYKKWc6+0L6bdt76c2pJysWMnYo4kGcWwFkhhvLnTz2jVMnn8Kzk1VjeO12E6yaIoQ11iqCaHdvnZC/EZyzcUD5Y3uoFnwSXg6gxcXHpC8a1T4c6/hIp5zQYAjBcJ3NjfwftTfH8N7w/i/U28P8v3l/H+ON/fF3TT7v5/xe1dKDBCyM39A0JFD/U=",
+    "solus": "eNrF2ttywyAMBFC0///R7TTJGMeS0GU19VNfOAu+UAFZ6x8vkWlfpn3Z/rwuHv9riXGRfO+a9jsRf60xlfBui6ExfFoiFiDFGw9MBEjBjyfsbcAPePBhX9LvPOgBovnxACnxCV8yEwLIAWL6lDvk8IwBiOf3A3y+H0D0JfS/BMwBnPleANmXAt8YgNB9KXS/PAAZ8KXQ/eoARnzJ356Xj74P18esnw1I8B8fo340IDgxq348QGo+yj6OfjQg7yNVNx6rBt8/vk357kMrTO2xpLsPvTC1blfbh19oeyVnzIdbChN8eLWwXZHHfTjVtrFeOfuHAIz4zwB1OZf2YVf0HN9JXTlefcDHYfF8LwAN33zui+QbH8bXVknf//rKbjs9LV+diPaNqq4PZea+fEz4i+o/iout/gHXv9WfFT9QPe7lLaj+s3om+dBWL6X38/B03O28fv9fcKE89/1b55VbFEryv67to0rtwz+WYNY8f3npjf7ogiW0P9DUAxscFXyZG0AEe0cWybeE1Q/wWpdOjxLHTNwTvhG+s0E8daZH/MzGAggnjp0TmGG+GUA7lGUdsA3w1QT6wXVrTpjVkwGDp/u96VKmf6GwZnU3g/5LlJL9A3hCIo0=",
+    "mx": "eNrtmUEOwyAMBMP+/9Gp1EMlMNi1d6sq8h4rPIOA4FS5rs6zM4QR41+C0el0Ov8ZxEYhSUeoMjjMrAtUBodt6tzK4LBtnVNZx59rk3wgJshOPyhI4ycBHx8RlPC+oIj3BGW8s8d1/lFAwJ9WiILfC0j4nYCGtwVEvCWg4g0BF7+cUvL0ZwEdbwu47yla/Crgv2lp8XL+EB4eqeADk/CXW4ErWG8FrgCHiPHs5sUXWECiwJ4vjb9bDpJgv94UwWlD558q/+5c/nvPWSeT1M68I18U+M9USRB5aCsCaAXBWycrALICEr60QoBUAMQFiY4AxAWZloMvBImeBkLE+IMAkAoAqQDQCtT8TqfTGb/8gK3/vt95dG51dCfV",
+    "gentoo": "eNrdmtGSwjAIRbn8/0fvzDo62hC4QNB1eezUc4CmTdIqEgXk2wO3GEQ/YhT+pMAU/ZQBbnQNCON21hi+VQK4KJYAOkolIBP5EoC0IFMC0pEqAZgToIZne1TG30voNcc/JxYE6UdpRBeBx28MgcDnM610Ban0HcHuIlDpv5hSAir9eCRtBQyfGao7QY5vHPAFKPF5QZoP/0YTzPEtwe/B+BHM8Y0bDZzgCeo+DpcCoh8sz7fg7Ksgqth6RGQmHDACNJaPwaBeDNkJjZmiiAt7yUQ3gvo8/CpQ3W6BjvDXAjItzvEFZw1ybZDgqGHlnzVYfME5g8k3DR28+uuO1pLa5i/zYAuv/jq3jVd3Jd3Cu/z7BDeGFzmB10/i0cAT/EE8vjr7Q3idbc6H8PI38fIevP5nfHHkyGz28p7sdST7TG8KfB5f6Y7wvdFZfIG/0j28Vl470+Pmts2YSj7PT+NTfIMeLKMyfMkmn+JLPvkEv0Zn+Sadwd+3MUN0hm/TSfxjGzZD9wWX00r4p42e88KqTHc2kjt6Dh8KtEf393rapjs7Aj1Ct6YJtaP6vVqpaHxuH4UTgv7fEWbpA9dU5sYjpzjC+wE1YBV1",
+    "almalinux": "eNrd2eGSwiAMBOCFwvu/8o3jaAlsEihg9fLPzvhtoRB6J3BLHY/aq+9LOI6tAcdxISA+apsfXzXKPwNoTsHFOBDQ+HQkpRfjSIDmlwnSm/PJw6jAOBNA/MqLM77Lj/vgs89n54oPyiu3Pz7/KJakz9cD6O4S9aPQfVyZfraPKS8HMLr8e/wot/MSXmY9P2C8u2l+M5pLzb/xGy1ObV7Nh+rHwebzugjFHw6wz66WmPDR4+Oy33mKr/Tj9/u43bffguZePkc6wV0+nP218/V8ja8HLPLVXTDrp5TcgOoroSyfbwMOww9teXwyG7XwAy+bfwfwhNMPepn8GQB6Qvo8D0gkQP1bLDhl+0lZrpI31hELSEZAXXyGFwbADcDnAt7idAD1C3H2/kH80uzzcx7w5ZzYfHr5uXt+EveVHQ4nwPMTDL+4rAQEZ3revtY/Cj93Pdx6fnRfXmYBdG/1Tk9q/azrZ0yn31ytAsTUiHH0+ORqFgHiwVaPwV+e9KLmt13U2V3KlhADUP2g9Dfr1DR9QD9n2vZp9SMe0O3XG2+vj72+0qbPAPP5uj5cH8b69AL0Y8afILgB1jHm+vYrRNMSmJ8b//zQ+RqqtGTdv1A51y05U39KFwHEx6xeBJDEabsA8xo/u4Wv9vHf/el/FVTSch/avlrlo1zzdcDCnz1PcQcv7nnf3YsR7OGXurf4eTOff+7+P+v/4PrBZn7Z+4KXgC+rPxClJI0=",
+    "nixos": "eNrt2UkWwkAIBFCq739odaEv6YGhAFdh6Ut+ibGlY0Seeqq+8KnptfGr9WWGnwPGNmAX6fVh+4PxAXcDgwgA3AHjb35LAMefAyaP5b0N0L6vAZ73NZDwXQEJ/hrQ7dsB/E+ofokzfKAByjzWElDLvwNYH2ACZqPYX4g0fw9YjQL/NFeg+EC6ge3XmfEhYR9IN3BYj1xtAhAKMBbQ6iPkmwt0OaDZL+bnQ8r56aBmv4G/fcV6/R7+cnPBLi2n3/T2vzdfKr8Mu9BonX3MWUMrly/KHMryH0ACexlm5xHYylAbG20ONfNqAxW84otvLRq+aD7y/DFAEPUdU3IZGPRNgndgVPKymXfNb18/r4Bv99HBt/uec3ND0Tw7OXO7ffP87G4/uDbdAdsPYIRK34ttP4E0r/oo8OVwuxwOULdijb5ovj9A3YqdZ6v7ErN/B0kxL7G9ZP7PMvomwbuzKfWB3gbQG4Be/4p2BNzM+kt8F+sbmMTqBmavuoGFKw5g/NzzTTsg+XzWusTZ58tWA+nn48fdVuIn+qmn9HoB5toTNg==",
+    "centos": "eNrNmeFy7CAIRhV8/2fubWM2gB+IWZ25/uhmZ8w5WRXEtJS1VsvRVms9jD8pqPWo4A99TtDBpwQf7BmBgJ7gK+Z+gSHuFgy8vQJA2ymArDeCVuOmw9hpFPDb93wK+S0Yh+ECBtoiX4XVePEtXxJGPhIs8U3UDnwgWOHruxF/FCzwh6QA+IMgz7d3Yr7tluaDnAP5puMKv57kD4LN4zMINs5v/6zT9f/gb26G3xoShPFF1MEJfmtQEOUHolsw5//9BYIgv/2yu2DKf36EEaD8/ODvIZrxxRwbgeUbfP+c8MUStQLDH/ByFgL+uJy6QPMBvgtiPlqvtVfOgg/xYpnm9hclkHwHP36PHt8IdP3g4XxBA3wtGPISgLkj1CAfB5qPd6dYrf1QEOLLFclh6MaCjwc/5xVj5GceV1D7Kup8Z5zvVOEnTq/pQtSbxjuLkpP3I0EfG4rbMHgypYWtx3CGLwTOqEehHWYB0yeF190y+LtXEi875vBXv3aWnxeIbpQeH8JZcza/lJxfsvfGy5NLYV5Yn7QYAPwP/yvgXHwRCuBg3+GrXT+CpvmBYAIKxv6id4crEKUQSqDB1HZw//AEPT+TswGE+KIuKNhfCHEg3zy9vCJ3f6Tl/Z0ffiwISqygPmHLdwVR7Ln11WdZ9m/BHKwUWHpqJd8VvKlvO0vxHUGifm7ewtR8KJjXz+P5QqxLxQeC65i0dj5ii30urCB1PjKl3IMvSCQFyfOdmgaBB3wlSJ9PxTqVeMTXguX3AwoP+VKw/H5D4zHfdlrg2zsx33ZL8y3e45uOR/j8jp8dH347/rn55bfvV3Prk9+/H87EF3/zfnueH/i79/Oz/Mbla36Un3nx/T+HTdYPbov4vIHPy/9Wgve8AS0IduJhLtqJB1vBXvwQybvxJtD248H54pDgFP5TpZ/Cm1PGKUEpRwXl/2o/0DoT3w==",
+    "endeavouros": "eNrt2YtqwzAMBVBL+v9/7tK0mZ1Ysp6wgQWDQdm50k03Ntbanj17/tbA/+br10f8+ajjAesCjnJOvyTgKB8Ovybg5N8+no8h/63z9fMD4LP+5ecGXPzHfx+AufzgpwbA7/qdnxfQ8ZefGNC10/lpDfXt9H5SAAzrj35CAIzr9/55AKbyg58QcGtn6mPi+qMfPeDJP/xIADzaufuhhmCy/t0PBEx5zkcnv/TdB8z5p+8MYHjex4x2Zr7nAJYXfHTwKt8cAPz6oo/hdua+8QChHdY3BEjtML6lIZkP++Dy1QErfumjth2brzxguf7axxDP+poD6Jr+83HQf4CGD/gqnveXAcW+jhd8bCgE9LzXFw4g5fo6H928zydtO6LPB+jXd/kG3uNTgY9O3u6T4eHGfcry0cdbfar1zbzNJ+PDNfpkX9/v63hpxDdLS/epdH3K56VCwvVM+O47jPtx7eaf4vK3IhEXefG1VdT8NfWOmr+oFl9lKVl3VAs/T8MexXyr1Vut3grpPN/y1o2bXn//93jPHu28ADfnJtI=",
+    "raspbian": "eNrVmMmSIyEMRFP8/0dPT7inCwotmYI+DOGDbaSXFIskCgja+LSvLwjbmMykNt6tZUKyXW/OKofPE7A4zzZjrF4EHlhgfz+L6wOePR9vlGsadG1faffHouz8DD42wjm/CUDxeN9LUxG66gwfB/NPbBAGcMJX5Z3f5QHSutd/3vzCXBbYwoSIRxDKvO4g6EGfvx+3sUYJefrDIUyhYQoS+vBTgSUoD3RGHxsxmYTlR4PL8XSSZPLtAT5eu1RASPEOoUrlWpEy9jiQC8g10MoYaTXSqbCeCqVo3QoumZJWYVXjleUum33a9Msx8EwFvMNaTQLzK/hVAJLAaziBq3UFjPO0poDjF81Paw12L9dx6+nw7WkBfrUV+bY0l74KnODjJj3AdjAz5vaD53vTG0+VzHdWNVjrRYCObN6mKbcSwbfMOv+bEUjxqM5aKWCFZR4rSgGbF7eOmYLjOjqZj9JzP1oqvzxk61FHj58IkHxr8plQaIk3sweIlFuN/5xv/wU/CwNlVmISVxYEsnVn+UKYtAt8C5M9rMe3BL9XYHWE+Onwa5u96nJXhYgPr3HGSdd7pJxvqS8hYEUANd+1SHX/3JgEYxwfUbFldfqlcmq0C8oEbEVBlVboeQGR7+wy2qn8/ImDQ8hfXopH9k8FJD6Mytd9fn4eofIVJ9dUuj1W8Ra3+HZrevJXJS3D3gN08Siya6Jp8gU4OsVhkgcaAq84mlwjW+9nQCUFU18AmZR1TH+BRbwm4AM/kyn93GWd94e7QJ3fcaAAHFyqCYW8G90m5ve+gtilKyh3vSsK1+gu7Co9ONDAfYHjLc8q4DdaB/4HdCgMRA==",
+    "garuda": "eNrtlssOg0AMA5Pl//+5J6RCqbCduGrV+MyMd5fwiJhMJpP/Tt7ErC8WZFoLMq0FmdaCTGsBQFcKIFYvAEm1AOa0AoJSCiiGLyAJtoBeEAcIB8og0kDgkDjQKHZ/XVYKAH0WdoDoswQDV8g4uAB1++j+xPOFj0+bD/zuSANI3Hzlk9yuT7P+YFp73uoXHbN+mfWL0Mdi3tQnG6Anc9D16w9+gz7M+jDrw6wPsz7M+viIfgq+uWBpQQva9NcFjfqrglb9a0Gz/lzQrq+MKUhue0g9zGkFBKUUUAxfQBJsAb0gDhAOlEGkgcAhcaBRTH1eQFDWY2hBj8Al/RN+F/WbbNaDBZW/CrMeKKj+F5n1k8lk8st5AE00DeI=",
+    "puppy": "eNrNmlmOxCAMRGPuf+iRZkkAb1U2GTU/LXWSV+y2Mdf1GUW2ov95njTRSCnAx1T0P+sTUEF8TlhcgaWJVfqfBNLPo1w2AQVs4le+WVlUwR3pFe+MU1ngaYCP6Qjc/IjRE0jxbucir0H8hsDNL02Pf+YPa34D3dMQQPmjya8u0Ow1mA82YCgbcZwv/PQhOmh972W+EHy0gyaBaXc7yL8FhOITlux7w53t+zbmpt1lDOXuoDzfuqYdWuL3Nz+/un9m6qKR2xi7UivfdtEgN8V8c5uftgHCnCBxBNb6dzwdSyBeX+SUNPne/sb5h65L6fBZD5Tj8y5uwBdlH6XgRAfrcuc70U6Hf+0+eZM//Pr74VplfTF8XEBZ+Gz/pIbY8NA9PhCLAktD7c9mN57nV4KMD+LXAsl3+MHDNj9ZHkT/yyiYifr4Yqu7OP/h3QPiK6uKb074/iMl8/B7TOc3e0PQeOH259f4RO837WPGjx0UZACT6scOENLBKF+sAwJo+GLtJIKEZgfePaEHmpr0aK9Gzt8ygRBvhpANATN+afLdE1+Z+XIgLtLb7tVrwB2pO87hcvzMn0BM4bTne+INCOeK+IeTcAOsuUKkFzAXHPZ5VfaCjrK46oNDjEYcVnaHC3XZ3E6UZGB9aSc51UvnZNU/J+Dn7o4IRKnBAwJh5lHaAklmsyuQJk7bOUdBcrLv0RsCcNq6JkBkxQvxLpnZJxX4ewOMQO1aAnosU7z0gN0ekDo9V5AmPb1f0YZn10Peu95yEN0rX8uRM0w=",
+    "linux": "eNrtmeFuwyAMhHPm/d95W5NQIGDOYG/aNEut+gO+M8YJ2D0Og+G2I8BQWyzdWwA9C8Y7CgTzgVAB/Bgf/3wV7yLwF/gichPTp3nzRbJAOi2KnyL4IlnghS4EnPi4vnCCfyUfYXxIkznufPlyPF2fexWez28qzf8Flxpzfn5TGgm48B9w5/1Nbfj987Px3nMDcD4AneD48XPG376Lm0Dj/gsvxXnjdnxVdPFaAND4KxLDP4nyNheB2ufKXHJojHfhK+57CIDkIwIv2/e4CX93ATDwEYDfFCD5qy8iAr+zAJj58Hd/PUIw8LPASk0kIQug8WsLeE+y8eHu/lIKGdxfClCeIkIK2AIUzDeFZ4cvwgp8Gx8/z78zn+YbL1tmfi6+LXyIIX0Khf1bwygy5884Pmx8GOmnAFvvrrw8Of5VqJAv/6rWY8JTd9jM/KkA6hbAhF+WwtckvhlAXN8Kfp5EtzKmefSuKctZfKNkfn9Onc4K3SZJsyehhx8FqO/LrIDZ5KdZAZboAHWHzviJD1B/rC4wmhPM7wpAE7CEfxAhZbBtewcLUAab0n+0AIVvDY+RPxCA5hGdPyOBZ1O62jGL+52zDAq+f8ao/PokADDmj44wht8aT2cCRPC14xeaAMfXz14trBSfuDuMpz4nPw/T5T9cmJSwtU+avzKnO7beXlJTDqv0UoLx4QiyKf0DTkghGw==",
+    "bedrock": "eNrtmEESwzAIA6X/fzqnXhMQyCRTdC67xXaDG2Cz2Ww2my+H93HzacbTjC8KeEZwb29oQLE3NAB3A20CuLfAJ3gAuBvAmQbeLHiqPyTw8XFohWLRG5D5rQJtgWv8ToFrlPwo8AkG+Wi77wzx224LU/yuUTjGbxq1c/yeOTLIrwrG+UVBlE8bX5jECp82Pgp8xvkU+MG9k3c4WKgeoXCZxmeST9fX1xpI1eQF9PKzS5oVmD9PsWEb3n0c7Mc5UcTK7932OAmXFR+3lT91fXzb29fKdcPNhxkfFGCz2Wz+JxdV3wUo",
+}
+
+def find_logo(name):
+    k = re.sub(r"[^a-z0-9]", "", (name or "").lower())
+    if k in LOGOS:
+        return k
+    for key, d in LOGOS.items():
+        if k in d[2]:
+            return key
+    return None
+
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+# ============================================================================
+#  3D model: extrude the logo grid and compute bevel normals
+# ============================================================================
+def build_model(key, depth=0.16):
+    name, colors, _, emboss = LOGOS[key]
+    N = GRID
+    raw = zlib.decompress(base64.b64decode(LOGO_DATA[key]))
+    grid = [list(raw[j * N:(j + 1) * N]) for j in range(N)]
+    h = 2.0 / N
+    emb = set(emboss)
+    hgt = [[(1.7 if grid[j][i] in emb else 1.0) if grid[j][i] else 0.0 for i in range(N)] for j in range(N)]
+    solid = lambda j, i: 0 <= j < N and 0 <= i < N and grid[j][i] > 0
+    R = 2
+    # separable box blur of the height field -> smooth bevel normals
+    tmp = [[sum(hgt[j][max(0, i - R):i + R + 1]) for i in range(N)] for j in range(N)]
+    blur = [[sum(tmp[jj][i] for jj in range(max(0, j - R), min(N, j + R + 1))) / ((2 * R + 1) ** 2)
+             for i in range(N)] for j in range(N)]
+    b = lambda j, i: blur[j][i] if 0 <= j < N and 0 <= i < N else 0.0
+    pts = []
+    side_steps = max(4, int(2 * depth / h))
+    bevel = 2.4
+    for j in range(N):
+        y = 1 - (j + 0.5) * h
+        for i in range(N):
+            c = grid[j][i]
+            if not c:
+                continue
+            x = -1 + (i + 0.5) * h
+            ox = -(b(j, i + 1) - b(j, i - 1)) / 2
+            oy = -(b(j - 1, i) - b(j + 1, i)) / 2
+            zf = depth * (1.35 if c in emb else 1.0)
+            for sz in (-1, 1):
+                nx, ny, nz = ox * bevel, oy * bevel, float(sz)
+                l = math.sqrt(nx * nx + ny * ny + nz * nz)
+                pts.append((x, y, sz * zf, nx / l, ny / l, nz / l, c))
+            if not (solid(j, i + 1) and solid(j, i - 1) and solid(j + 1, i) and solid(j - 1, i)):
+                ex = (not solid(j, i + 1)) - (not solid(j, i - 1))
+                ey = (not solid(j - 1, i)) - (not solid(j + 1, i))
+                l = math.hypot(ox, oy)
+                if l < 1e-6:
+                    ox, oy, l = ex, ey, math.hypot(ex, ey) or 1.0
+                nx, ny = ox / l, oy / l
+                for k in range(1, side_steps):
+                    pts.append((x, y, -depth + 2 * depth * k / side_steps, nx, ny, 0.0, c))
+    return dict(points=pts, colors=[hex_rgb(c) for c in colors], name=name)
+
+# ============================================================================
+#  Renderer
+# ============================================================================
+RAMP = ".,-~:;=!*#$@"
+def _norm(x, y, z):
+    l = math.sqrt(x * x + y * y + z * z)
+    return x / l, y / l, z / l
+LX, LY, LZ = _norm(-0.40, 0.55, -0.73)          # light: upper-left, in front
+HX, HY, HZ = _norm(LX, LY, LZ - 1)               # half vector (viewer at -z)
+
+def rasterize(model, A, B, W, H, aspect):
+    """Return W*H list of (rgb, brightness) or None."""
+    pts = model["points"]
+    cols = model["colors"]
+    cA, sA, cB, sB = math.cos(A), math.sin(A), math.cos(B), math.sin(B)
+    D = 4.2
+    ky = (H / 2 - 0.4) * (D - 1.0)
+    kx = ky * aspect
+    cx, cy = W / 2, H / 2
+    n = W * H
+    zbuf = [0.0] * n
+    hit = [None] * n
+    for (x, y, z, nx, ny, nz, c) in pts:
+        nz1 = nz * cA - nx * sA
+        nz2 = ny * sB + nz1 * cB
+        if nz2 > 0.08:
+            continue
+        x1 = x * cA + z * sA
+        z1 = z * cA - x * sA
+        y2 = y * cB - z1 * sB
+        z2 = y * sB + z1 * cB
+        ooz = 1.0 / (z2 + D)
+        xp = int(cx + kx * x1 * ooz)
+        yp = int(cy - ky * y2 * ooz)
+        if 0 <= xp < W and 0 <= yp < H:
+            idx = yp * W + xp
+            if ooz > zbuf[idx]:
+                zbuf[idx] = ooz
+                hit[idx] = (nx * cA + nz * sA, ny * cB - nz1 * sB, nz2, c)
+    out = [None] * n
+    for i, o in enumerate(hit):
+        if o is None:
+            continue
+        nx, ny, nz, c = o
+        dif = nx * LX + ny * LY + nz * LZ
+        v = 0.14 + 0.86 * (dif if dif > 0 else 0.0)
+        spec = nx * HX + ny * HY + nz * HZ
+        spec = spec ** 28 * 0.75 if spec > 0 else 0.0
+        r, g, bb = cols[c - 1]
+        k = 0.28 + 0.72 * v
+        r = r * k; g = g * k; bb = bb * k
+        out[i] = ((int(r + (255 - r) * spec), int(g + (255 - g) * spec), int(bb + (255 - bb) * spec)), v)
+    return out
+
+def render(model, A, B, W, H, color=True, hd=False):
+    rows = []
+    if hd and color:
+        px = rasterize(model, A, B, W, H * 2, 1.0)
+        for r in range(H):
+            line, last = [], None
+            for i in range(W):
+                t, u = px[2 * r * W + i], px[(2 * r + 1) * W + i]
+                if t is None and u is None:
+                    seq, ch = "\x1b[0m", " "
+                elif u is None:
+                    seq, ch = "\x1b[0;38;2;%d;%d;%dm" % t[0], "▀"
+                elif t is None:
+                    seq, ch = "\x1b[0;38;2;%d;%d;%dm" % u[0], "▄"
+                else:
+                    seq, ch = "\x1b[38;2;%d;%d;%d;48;2;%d;%d;%dm" % (t[0] + u[0]), "▀"
+                if seq != last:
+                    line.append(seq)
+                    last = seq
+                line.append(ch)
+            line.append("\x1b[0m")
+            rows.append("".join(line))
+        return rows
+    px = rasterize(model, A, B, W, H, 2.05)
+    for r in range(H):
+        line, last = [], None
+        for i in range(r * W, r * W + W):
+            o = px[i]
+            if o is None:
+                if color and last is not None:
+                    line.append("\x1b[0m")
+                    last = None
+                line.append(" ")
+                continue
+            (cr, cg, cb), v = o
+            if color:
+                key = (cr >> 3, cg >> 3, cb >> 3)
+                if key != last:
+                    line.append("\x1b[38;2;%d;%d;%dm" % (cr, cg, cb))
+                    last = key
+            line.append(RAMP[min(11, int(v * 12))])
+        if color:
+            line.append("\x1b[0m")
+        rows.append("".join(line))
+    return rows
+
+# ============================================================================
+#  System info
+# ============================================================================
+def _read(path, default=""):
+    try:
+        with open(path, errors="ignore") as f:
+            return f.read()
+    except Exception:
+        return default
+
+def _run(cmd, timeout=2):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+def os_release():
+    d = {}
+    for path in ("/etc/os-release", "/usr/lib/os-release", "/bedrock/etc/os-release"):
+        txt = _read(path)
+        if txt:
+            for line in txt.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    d[k.strip()] = v.strip().strip('"').strip("'")
+            break
+    return d
+
+def detect_distro(rel):
+    if os.path.isdir("/bedrock"):
+        return "bedrock"
+    if os.path.exists("/etc/DISTRO_SPECS"):
+        return "puppy"
+    name = (rel.get("NAME", "") + " " + rel.get("PRETTY_NAME", "")).lower()
+    ids = [rel.get("ID", "")] + rel.get("ID_LIKE", "").split()
+    first = find_logo(ids[0])
+    if os.path.exists("/etc/mx-version") or "mx linux" in name:
+        return "mx"
+    if first == "ubuntu" and (os.path.isdir("/usr/share/kubuntu-default-settings") or "kubuntu" in name):
+        return "kubuntu"
+    if first == "debian" and (os.path.exists("/etc/rpi-issue") or "raspbian" in name):
+        return "raspbian"
+    for word, key in (("pop!_os", "pop"), ("zorin", "zorin"), ("elementary", "elementary"),
+                      ("endeavour", "endeavouros"), ("garuda", "garuda"), ("kali", "kali"),
+                      ("red hat", "rhel"), ("rocky", "rocky"), ("alma", "almalinux"), ("artix", "artix")):
+        if word in name:
+            return key
+    for i in ids:
+        k = find_logo(i)
+        if k:
+            return k
+    return "linux"
+
+def fmt_uptime():
+    try:
+        s = int(float(_read("/proc/uptime", "0").split()[0]))
+    except Exception:
+        return "?"
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m = s // 60
+    parts = []
+    if d: parts.append("%dd" % d)
+    if h: parts.append("%dh" % h)
+    parts.append("%dm" % m)
+    return " ".join(parts)
+
+def packages():
+    out = []
+    st = _read("/var/lib/dpkg/status")
+    if st:
+        out.append("%d (dpkg)" % st.count("Status: install ok installed"))
+    for path, label in (("/var/lib/pacman/local/*/", "pacman"), ("/var/db/pkg/*/*/", "emerge"),
+                        ("/var/lib/eopkg/package/*/", "eopkg"), ("/var/log/packages/*", "slackpkg"),
+                        ("/var/lib/flatpak/app/*/", "flatpak"), ("/snap/*/", "snap")):
+        n = len(glob.glob(path))
+        if label == "snap":
+            n = len([p for p in glob.glob(path) if not p.rstrip("/").endswith("bin")])
+        if n:
+            out.append("%d (%s)" % (n, label))
+    apk = _read("/lib/apk/db/installed")
+    if apk:
+        out.append("%d (apk)" % len(re.findall(r"^P:", apk, re.M)))
+    if shutil.which("rpm") and not st:
+        n = len(_run(["rpm", "-qa"], 4).split())
+        if n: out.append("%d (rpm)" % n)
+    if shutil.which("xbps-query"):
+        n = len(_run(["xbps-query", "-l"]).splitlines())
+        if n: out.append("%d (xbps)" % n)
+    if os.path.isdir("/run/current-system/sw"):
+        n = len(_run(["nix-store", "-qR", "/run/current-system/sw"], 4).split())
+        if n: out.append("%d (nix)" % n)
+    return ", ".join(out) or "?"
+
+def terminal_name():
+    tp = os.environ.get("TERM_PROGRAM")
+    if tp:
+        return tp
+    shells = {"bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "python3", "python", "sudo", "su", "3dfetch"}
+    pid = os.getppid()
+    for _ in range(8):
+        comm = _read("/proc/%d/comm" % pid).strip()
+        if not comm:
+            break
+        if comm not in shells:
+            return comm
+        try:
+            pid = int(_read("/proc/%d/stat" % pid).rsplit(")", 1)[1].split()[1])
+        except Exception:
+            break
+    return os.environ.get("TERM", "?")
+
+def cpu_info():
+    txt = _read("/proc/cpuinfo")
+    m = re.search(r"model name\s*:\s*(.+)", txt) or re.search(r"Hardware\s*:\s*(.+)", txt)
+    name = m.group(1).strip() if m else platform.processor() or "?"
+    name = re.sub(r"\s*CPU\s*@.*", "", name)
+    name = re.sub(r"\((R|TM)\)", lambda x: "(%s)" % x.group(1), name)
+    name = re.sub(r"\s+", " ", name)
+    cores = os.cpu_count() or 1
+    mx = _read("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").strip()
+    freq = " @ %.2f GHz" % (int(mx) / 1e6) if mx.isdigit() else ""
+    return "%s (%d)%s" % (name, cores, freq)
+
+def gpu_info():
+    out = _run(["lspci"], 2)
+    gpus = []
+    for line in out.splitlines():
+        if re.search(r"VGA|3D controller|Display controller", line):
+            g = line.split(": ", 1)[-1]
+            g = re.sub(r"\(rev .*?\)", "", g)
+            g = g.replace("Corporation", "").replace("Advanced Micro Devices, Inc.", "AMD")
+            m = re.search(r"\[(.+?)\]\s*$", g.strip())
+            vendor = g.split()[0] if g.split() else ""
+            gpus.append(re.sub(r"\s+", " ", ("%s %s" % (vendor, m.group(1))) if m else g).strip())
+    return gpus
+
+def memory():
+    mi = {}
+    for line in _read("/proc/meminfo").splitlines():
+        p = line.split()
+        if len(p) >= 2:
+            mi[p[0].rstrip(":")] = int(p[1])
+    t = mi.get("MemTotal", 0)
+    a = mi.get("MemAvailable", 0)
+    if not t:
+        return "?"
+    u = t - a
+    return "%d MiB / %d MiB (%d%%)" % (u // 1024, t // 1024, round(100 * u / t))
+
+def disk():
+    try:
+        s = os.statvfs("/")
+        total = s.f_blocks * s.f_frsize
+        used = total - s.f_bfree * s.f_frsize
+        return "%.0f GiB / %.0f GiB (%d%%)" % (used / 2 ** 30, total / 2 ** 30, round(100 * used / total))
+    except Exception:
+        return "?"
+
+def resolution():
+    res = []
+    for st in glob.glob("/sys/class/drm/*/status"):
+        if _read(st).strip() == "connected":
+            m = _read(os.path.join(os.path.dirname(st), "modes")).split()
+            if m:
+                res.append(m[0])
+    return ", ".join(res)
+
+def battery():
+    for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        cap = _read(b + "/capacity").strip()
+        stt = _read(b + "/status").strip()
+        if cap:
+            return "%s%% [%s]" % (cap, stt) if stt else cap + "%"
+    return ""
+
+def host_model():
+    p = _read("/sys/devices/virtual/dmi/id/product_name").strip()
+    v = _read("/sys/devices/virtual/dmi/id/product_version").strip()
+    if p and v and v.lower() not in ("none", "to be filled by o.e.m.", "default string"):
+        p += " " + v
+    return p or _read("/proc/device-tree/model").strip("\x00\n ")
+
+def gather(rel):
+    shell = os.path.basename(os.environ.get("SHELL", "")) or "?"
+    de = os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("DESKTOP_SESSION") or ""
+    sess = os.environ.get("XDG_SESSION_TYPE", "")
+    if de and sess:
+        de += " (%s)" % sess.capitalize() if sess in ("wayland", "x11") else ""
+    info = [
+        ("OS", "%s %s" % (rel.get("PRETTY_NAME") or rel.get("NAME") or platform.system(), platform.machine())),
+        ("Host", host_model()),
+        ("Kernel", platform.release()),
+        ("Uptime", fmt_uptime()),
+        ("Packages", packages()),
+        ("Shell", shell),
+        ("Resolution", resolution()),
+        ("DE/WM", de),
+        ("Terminal", terminal_name()),
+        ("CPU", cpu_info()),
+    ]
+    for g in gpu_info():
+        info.append(("GPU", g))
+    info += [("Memory", memory()), ("Disk (/)", disk()), ("Battery", battery()),
+             ("Locale", os.environ.get("LANG", ""))]
+    return [(k, v) for k, v in info if v]
+
+# ============================================================================
+#  Layout + main loop
+# ============================================================================
+def info_lines(info, accent, color, maxw):
+    user = "%s@%s" % (getpass.getuser(), socket.gethostname())
+    ar, ag, ab = accent
+    A = "\x1b[1;38;2;%d;%d;%dm" % (ar, ag, ab) if color else ""
+    Z = "\x1b[0m" if color else ""
+    lab_w = max(len(k) for k, _ in info)
+    lines = [A + user + Z, (A if color else "") + "-" * len(user) + Z]
+    for k, v in info:
+        room = maxw - lab_w - 3
+        if room > 4 and len(v) > room:
+            v = v[:room - 1] + "…"
+        lines.append("%s%-*s%s : %s" % (A, lab_w, k, Z, v))
+    lines.append("")
+    if color:
+        lines.append("".join("\x1b[4%dm   " % i for i in range(8)) + Z)
+        lines.append("".join("\x1b[10%dm   " % i for i in range(8)) + Z)
+    lines.append("")
+    lines.append("3dfetch • Ctrl+C to quit")
+    return lines
+
+def compose(logo_rows, info, W, side_by_side):
+    if not side_by_side:
+        return logo_rows + [""] + info
+    H = len(logo_rows)
+    top = max(0, (H - len(info)) // 2)
+    out = []
+    for r in range(max(H, top + len(info))):
+        left = logo_rows[r] if r < H else " " * W
+        k = r - top
+        right = info[k] if 0 <= k < len(info) else ""
+        out.append(left + "   " + right)
+    return out
+
+def main():
+    ap = argparse.ArgumentParser(prog="3dfetch", description="fastfetch, but the logo is real 3D and spins.")
+    ap.add_argument("--logo", "-l", help="force a distro logo (see --list)")
+    ap.add_argument("--list", action="store_true", help="list supported distros")
+    ap.add_argument("--once", action="store_true", help="print one frame and exit")
+    ap.add_argument("--demo", action="store_true", help="cycle through every logo")
+    ap.add_argument("--speed", type=float, default=1.0, help="spin speed multiplier")
+    ap.add_argument("--size", type=int, default=22, help="logo height in rows (default 22)")
+    ap.add_argument("--ascii", action="store_true", help="classic donut-style ASCII characters instead of HD pixels")
+    ap.add_argument("--hd", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--no-color", action="store_true")
+    ap.add_argument("--no-info", action="store_true", help="logo only")
+    ap.add_argument("--version", action="version", version="3dfetch " + VERSION)
+    a = ap.parse_args()
+
+    if a.list:
+        keys = [k for k in LOGOS if k != "linux"]
+        print("3dfetch supports %d distros (+ Tux fallback):" % len(keys))
+        for i, k in enumerate(keys, 1):
+            print("  %2d. %-12s %s" % (i, k, LOGOS[k][0]))
+        return
+
+    color = not a.no_color and os.environ.get("NO_COLOR") is None
+    rel = os_release()
+    key = find_logo(a.logo) if a.logo else detect_distro(rel)
+    if a.logo and not key:
+        sys.exit("3dfetch: unknown logo '%s' (try --list)" % a.logo)
+
+    H = max(10, a.size)
+    W = 2 * H + 2
+    tw = shutil.get_terminal_size((120, 40)).columns
+    side = a.no_info or tw >= W + 50
+    info = [] if a.no_info else gather(rel)
+
+    cache = {}
+    def model_for(k):
+        if k not in cache:
+            cache[k] = build_model(k)
+        return cache[k]
+
+    def build_info(k):
+        if a.no_info:
+            return []
+        m = model_for(k)
+        return info_lines(info, max(m["colors"], key=lambda c: (max(c) - min(c), sum(c))),
+                          color, (tw - W - 4) if side else tw)
+
+    if a.once or not sys.stdout.isatty():
+        m = model_for(key)
+        rows = render(m, 0.45, 0.12, W, H, color, not a.ascii)
+        print("\n".join(compose(rows, build_info(key), W, side)))
+        return
+
+    order = [k for k in LOGOS]
+    di = order.index(key) if a.demo else 0
+    lines_info = build_info(key)
+    sys.stdout.write("\x1b[?25l\x1b[2J\x1b[H")
+    t0 = time.time()
+    last_refresh = t0
+    switch_at = t0 + 5
+    total_rows = 0
+    try:
+        while True:
+            t = time.time() - t0
+            if a.demo and time.time() >= switch_at:
+                di = (di + 1) % len(order)
+                key = order[di]
+                lines_info = build_info(key)
+                switch_at = time.time() + 5
+                sys.stdout.write("\x1b[2J")
+            if not a.no_info and time.time() - last_refresh > 2:
+                info = [(k, fmt_uptime() if k == "Uptime" else memory() if k == "Memory" else v) for k, v in info]
+                lines_info = build_info(key)
+                last_refresh = time.time()
+            A = t * 1.1 * a.speed
+            B = 0.16 * math.sin(t * 0.6 * a.speed) + 0.06
+            rows = render(model_for(key), A, B, W, H, color, not a.ascii)
+            if a.demo:
+                label = "[%d/%d] %s" % (di + 1, len(order), LOGOS[key][0])
+                rows = rows + [label.center(W)]
+            frame = compose(rows, lines_info, W, side)
+            total_rows = len(frame)
+            sys.stdout.write("\x1b[H" + "\x1b[K\n".join(frame) + "\x1b[K")
+            sys.stdout.flush()
+            time.sleep(max(0.0, 1.0 / a.fps - (time.time() - t0 - t)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.stdout.write("\x1b[0m\x1b[?25h\x1b[%d;1H\n" % (total_rows + 1))
+        sys.stdout.flush()
+
+if __name__ == "__main__":
+    main()
